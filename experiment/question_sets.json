@@ -1,0 +1,68 @@
+{
+  "protocol_version": "subjective_website_20261211_v2",
+  "scale": {
+    "1": "很差",
+    "2": "较差",
+    "3": "一般",
+    "4": "较好",
+    "5": "很好"
+  },
+  "question_sets": {
+    "upper_body_v2": {
+      "metrics": [
+        {
+          "metric_id": "upper_body_naturalness",
+          "label": "动作自然度",
+          "question": "视频中的上半身动作有多自然、连贯，像真人说话时的动作？",
+          "observation": "观察动作是否僵硬、突变或不协调。",
+          "anchor_1": "明显僵硬、机械或不连贯",
+          "anchor_5": "自然流畅，接近真人说话时的动作"
+        },
+        {
+          "metric_id": "speech_motion_alignment",
+          "label": "语音—动作匹配度",
+          "question": "动作的节奏和强调，与语音的节奏、重音及停顿有多匹配？",
+          "observation": "结合声音判断，不要求每个动作都对应一个词。",
+          "anchor_1": "动作节奏和强调与语音明显不匹配",
+          "anchor_5": "动作节奏和强调与语音高度匹配"
+        },
+        {
+          "metric_id": "style_similarity",
+          "label": "参考风格相似度",
+          "question": "与参考视频相比，该动作在幅度、快慢和动作习惯上有多相似？",
+          "observation": "比较整体动作风格，不要求复制参考视频的具体动作。",
+          "anchor_1": "与参考的动作风格明显不同",
+          "anchor_5": "与参考的动作风格高度相似"
+        }
+      ]
+    },
+    "path_v2": {
+      "metrics": [
+        {
+          "metric_id": "full_body_naturalness",
+          "label": "动作自然度",
+          "question": "视频中的全身动作有多自然、协调？",
+          "anchor_1": "明显僵硬、不连贯或身体不协调",
+          "anchor_5": "动作自然连贯，身体协调",
+          "observation": "观察全身动作是否自然、连贯，身体各部位是否协调。"
+        },
+        {
+          "metric_id": "foot_contact_stability",
+          "label": "脚步稳定性",
+          "question": "双脚与地面的接触有多稳定、合理？请观察支撑时是否出现滑动、漂浮或穿过地面。",
+          "anchor_1": "经常出现明显的脚部接触问题",
+          "anchor_5": "脚部接触稳定，几乎没有明显问题",
+          "observation": "观察支撑时是否出现滑动、漂浮或穿过地面。"
+        },
+        {
+          "metric_id": "path_following_accuracy",
+          "label": "路径跟随准确性",
+          "question": "角色的移动位置与画面中的目标路径有多吻合？",
+          "anchor_1": "明显偏离目标路径",
+          "anchor_5": "几乎始终沿目标路径移动",
+          "observation": "观察角色的移动位置是否沿目标路径前进，是否明显偏离。"
+        }
+      ]
+    }
+  }
+}

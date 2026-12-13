@@ -1,0 +1,13 @@
+{
+  "identity_policy_version": "browser_multiple_participant_ids_20261211_v1",
+  "rating_instruction": "每个视频独立评分。表现相近可以给相同分数，不必排出高低。",
+  "browser_instruction": "本浏览器可保存多个参与编号。请选择当前使用的编号，或创建新编号。",
+  "new_id_label": "创建新编号",
+  "existing_id_label": "使用已有编号",
+  "switch_id_label": "切换编号",
+  "current_id_label": "当前参与编号",
+  "resume_label": "继续未完成场次",
+  "next_session_label": "开始下一场",
+  "completed_session_read_only": true,
+  "show_other_profile_scores_in_selector": false
+}
