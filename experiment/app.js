@@ -39,7 +39,7 @@ function card(html,layout='narrow'){show('<section class="card stack '+layout+'"
 function error(message){get('error').textContent=message;}
 function consent(){
   const saved=Object.keys(profiles());
-  show('<div class="cover"><section><h1>匿名人体动作感知评价</h1><p>'+policyText+'</p><p>每段视频约 10 秒。'+esc(instructions.rating_instruction)+'</p></section><section class="card stack"><h2>参与入口</h2><p class="notice">内部联调预览 · 正式收集已关闭，请使用测试编号。</p><p>请佩戴耳机，在安静环境中自愿参与。系统保存匿名评分及播放和故障记录，用于学术研究。</p><p>'+esc(instructions.browser_instruction)+'</p><div class="row"><button id="new">'+esc(instructions.new_id_label)+'</button><button id="return" class="secondary">'+esc(instructions.existing_id_label)+'</button></div>'+(saved.length?'<button id="switch" class="secondary">'+esc(instructions.switch_id_label)+'</button>':'')+'</section></div>','home-view');
+  show('<div class="cover"><section><h1>匿名人体动作感知评价</h1><p>'+policyText+'</p><p>每段视频约 10 秒。'+esc(instructions.rating_instruction)+'</p></section><section class="card stack"><h2>参与入口</h2><p>请佩戴耳机，在安静环境中自愿参与。系统保存匿名评分及播放和故障记录，用于学术研究。</p><p>'+esc(instructions.browser_instruction)+'</p><div class="row"><button id="new">'+esc(instructions.new_id_label)+'</button><button id="return" class="secondary">'+esc(instructions.existing_id_label)+'</button></div>'+(saved.length?'<button id="switch" class="secondary">'+esc(instructions.switch_id_label)+'</button>':'')+'</section></div>','home-view');
   get('new').onclick=()=>entry(true);get('return').onclick=()=>entry(false);
   if(saved.length)get('switch').onclick=selector;
 }
@@ -352,12 +352,12 @@ async function initialize(){
   try{
     let sets;
     [manifest,sets,instructions]=await Promise.all([read('manifest.json'),read('question_sets.json'),read('participant_instructions.json')]);
-    if(manifest.collection_enabled!==false)throw Error('当前交付为内部联调，需保持正式收集关闭。');
+    if(manifest.collection_enabled!==true)throw Error('当前配置未开启正式收集。');
     scale=Object.values(sets.scale);
     questionSets=Object.fromEntries(Object.entries(sets.question_sets).map(([key,value])=>[key,value.metrics]));
     for(const t of manifest.practice_trials)t.candidates.sort((a,b)=>a.anonymous_slot.localeCompare(b.anonymous_slot));
     api=backend(manifest);
-    get('environment').textContent='内部联调 · 正式收集关闭';
+    get('environment').textContent='匿名学术研究';
     consent();
     const saved=JSON.parse(sessionStorage.getItem(profileKey)||'null');
     if(saved&&profiles()[saved.code]){
