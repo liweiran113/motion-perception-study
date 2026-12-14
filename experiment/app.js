@@ -70,7 +70,13 @@ function entry(first){
 function route(first=false){
   if(current.completion_receipt)return receipt();
   const t=current.trials[current.index];
-  if(current.index||current.practice_done||current.draft||readKey(scoped(current,t,'draft'))||readKey(scoped(current,t,'pending')))return trial();
+  const hasDraft=current.draft?.trial_id===t.trial_id
+    ||readKey(scoped(current,t,'draft'))||readKey(scoped(current,t,'pending'));
+  if(current.index||current.practice_done||hasDraft){
+    const previous=current.trials[current.index-1];
+    if(!hasDraft&&previous&&previous.panel!==t.panel)return block(true);
+    return trial();
+  }
   if(!current.practice_done&&current.session_id==='S1'){
     const practiceIndex=manifest.practice_trials.findLastIndex(item=>readKey(scoped(current,item,'pending'))||readKey(scoped(current,item,'draft')));
     if(practiceIndex>=0){
@@ -134,7 +140,11 @@ function block(switching){
   if(current.completion_receipt)return receipt();
   const t=current.trials[current.index];
   if(switching){
-    card('<div class="kicker">任务切换</div><h1>上一部分已完成</h1><p>接下来切换至「'+label[t.panel]+'」，评价重点随之改变。</p><button id="go">继续</button>');
+    const previous=current.trials[current.index-1];
+    card('<div class="kicker">场次 '+esc(current.session_id)+' · 任务切换</div>'
+      +'<h1>从'+esc(label[previous.panel])+'切换到'+esc(label[t.panel])+'</h1>'
+      +'<p>上一项任务已完成。继续后，请先阅读下一项任务的评分说明。</p>'
+      +'<button id="go">查看'+esc(label[t.panel])+'说明</button>');
     get('go').onclick=()=>block(false);return;
   }
   teach(t,label[t.panel],'我已理解，继续',()=>trial(),'场次 '+current.session_id);
@@ -163,9 +173,14 @@ function trial(practice=false,practiceIndex=0){
   const title=practice?'练习试次':label[t.panel];
   const formalDone=current.index, total=current.trials.length;
   const visibleIndex=formalDone+1;
+  const blockNumber=current.trials.slice(1,current.index+1)
+    .filter((item,i)=>item.panel!==current.trials[i].panel).length+1;
+  const blockTotal=new Set(current.trials.map(item=>item.panel)).size;
+  const trialProgress=practice?'操作练习'
+    :'任务 '+blockNumber+' / '+blockTotal+' · 第 '+visibleIndex+' / '+total+' 题';
   const status=practice?'练习评分仅用于熟悉操作':'未保存';
   const styleGuide=(className,slot='')=>'<div class="reference-guide '+className+'" data-slot="'+slot+'" tabindex="-1"><p class="ref-guide-text"></p><button type="button" class="secondary ref-open">观看风格参考</button></div>';
-  show('<section class="trial-title"><div class="row spread"><div><div class="kicker">场次 '+current.session_id+(practice?' · 操作练习':' · 第 '+visibleIndex+' / '+total+' 题')+'</div><h1>'+title+ '</h1><small>'+esc(instructions.current_id_label)+' '+esc(profile.code.toUpperCase())+'</small></div><div class="row"><button class="secondary" id="switch-trial">'+esc(instructions.switch_id_label)+'</button><button class="secondary" id="leave">保存状态与退出</button></div></div><div class="progress" aria-label="当前场次进度"><i style="width:'+formalDone/total*100+'%"></i></div></section>'+orientation+
+  show('<section class="trial-title"><div class="row spread"><div><div class="kicker">场次 '+esc(current.session_id)+' · '+trialProgress+'</div><h1>'+title+ '</h1><small>'+esc(instructions.current_id_label)+' '+esc(profile.code.toUpperCase())+'</small></div><div class="row"><button class="secondary" id="switch-trial">'+esc(instructions.switch_id_label)+'</button><button class="secondary" id="leave">保存状态与退出</button></div></div><div class="progress" aria-label="当前场次进度"><i style="width:'+formalDone/total*100+'%"></i></div></section>'+orientation+
     (t.reference_video?'<details class="reference"><summary>风格参考 · <span id="ref-status">'+(referenceWatched?'已看完，可回看':'请完整观看一次')+'</span></summary><p class="ref-instruction">点击播放，完整观看一次。参考视频用于比较整体动作风格。</p><p id="ref-error" class="error" role="alert"></p><div class="reference-controls row"><button id="retry-ref" class="secondary" hidden>重试参考视频</button><button id="back-to-score" class="secondary">返回评分</button></div><video controls playsinline preload="metadata" id="ref" '+(t.reference_audio?'muted':'')+' src="'+esc(t.reference_video.video_url)+'"></video>'+(t.reference_audio?'<audio id="refSound" src="'+esc(t.reference_audio)+'" preload="auto"></audio>':'')+'</details>':'<p class="notice target-note">请观察人物是否沿视频中的目标路径移动，并结合偏离程度评价路径跟随准确度。</p>')+
     '<div class="review-player"><div id="media" class="media">'+candidateCards(t,true)+'</div>'+
     '<audio src="'+esc(t.audio_url)+'" id="sound" preload="auto"></audio><div class="controls"><div class="row"><button id="play" disabled>播放</button><button class="secondary" id="replay">重播</button><details id="advanced-controls"><summary>高级控制</summary><div class="row"><button id="prev" class="secondary advanced" disabled>上一帧</button><button id="next-frame" class="secondary advanced" disabled>下一帧</button><label>速度 <select id="speed" class="advanced" disabled><option value="1">1×</option><option value="0.5">0.5×</option><option value="0.25">0.25×</option></select></label><label class="check"><input id="loop" class="advanced" type="checkbox" disabled>循环</label></div></details><span id="focus-choices" hidden aria-label="切换放大视频">'+Array.from(list,(slot,i)=>'<button class="secondary" data-index="'+i+'" aria-label="放大视频 '+slot+'">'+slot+'</button>').join('')+'</span><button id="exit-focus" class="secondary" hidden>恢复三视频</button><button id="fullscreen" class="secondary" hidden>全屏</button></div><div class="row"><label class="sr" for="seek">共享进度</label><input id="seek" type="range" min="0" max="'+t.duration_sec+'" step="'+1/t.evaluation_fps+'" value="0"><small id="time"></small><button id="mute" class="secondary" aria-pressed="false">静音</button><label class="volume">音量 <input id="volume" type="range" min="0" max="1" step=".05" value="1"></label></div><p id="media-error" class="error" role="alert"></p><button id="retry-audio" class="secondary" hidden>重试共享音轨</button></div></div>'+
@@ -338,9 +353,35 @@ function trial(practice=false,practiceIndex=0){
 }
 function receipt(){
   const demo=api.mode==='pilot';
+  const firstSession=current.session_id==='S1';
   const body='人体动作感知评价\n场次 '+current.session_id+'\n完成凭证 '+current.completion_receipt+'\n完成时间 '+current.completed_at+'\n'+(demo?'内部联调凭证':'请保留此凭证供研究人员核对。');
-  card('<div class="kicker">场次 '+current.session_id+' 已完成</div><h1>'+(demo?'联调进度已保存':'研究服务器已确认保存')+'</h1><p>'+(demo?'请保留内部联调凭证。':'请截图或下载场次凭证。')+'</p><output class="receipt">'+esc(current.completion_receipt)+'</output><p><time>'+esc(current.completed_at)+'</time></p><p>'+(current.session_id==='S1'?'第二场建议至少间隔 24 小时，届时请使用原匿名编号。':'两场评价均已完成，感谢参与。')+'</p><div class="row"><button id="download">下载完成凭证</button><button id="home" class="secondary">返回首页</button></div>');
-  get('download').onclick=()=>download(current.session_id+'-完成凭证.txt',body);get('home').onclick=consent;
+  card('<div class="kicker">场次 '+current.session_id+' 已完成</div><h1>'+(demo?'联调进度已保存':'研究服务器已确认保存')+'</h1><p>'+(demo?'请保留内部联调凭证。':'请截图或下载场次凭证。')+'</p><output class="receipt">'+esc(current.completion_receipt)+'</output><p><time>'+esc(current.completed_at)+'</time></p><p>'+(current.session_id==='S1'?'建议与 S1 间隔至少 24 小时。届时可以用当前编号进入 S2，也可以保存凭证后返回首页。':'两场评价均已完成，感谢参与。')+'</p><div class="row"><button id="download">下载完成凭证</button>'+(firstSession?'<button id="next-session" class="secondary">进入 S2</button>':'')+'<button id="home" class="secondary">返回首页</button></div><p id="next-session-error" class="error" role="alert"></p>');
+  const completed=current;
+  get('download').onclick=()=>download(completed.session_id+'-完成凭证.txt',body);
+  get('home').onclick=consent;
+  if(firstSession)get('next-session').onclick=()=>enterSecondSession(completed);
+}
+
+async function enterSecondSession(completed){
+  const button=get('next-session'), home=get('home'), feedback=get('next-session-error');
+  button.disabled=true;
+  home.disabled=true;
+  button.textContent='正在打开 S2…';
+  feedback.textContent='';
+  try{
+    const record=await api.open(completed.code,'return','S2',completed.token);
+    if(record.session_id!=='S2')throw Error('后台暂未开放 S2，请稍后再试。');
+    remember(completed.code,record);
+    sessionStorage.setItem(profileKey,JSON.stringify({code:completed.code,sid:record.session_id}));
+    current={...record,code:completed.code};
+    route();
+  }catch(e){
+    feedback.textContent=e.message||'暂时无法打开 S2，请稍后重试。';
+  }finally{
+    button.disabled=false;
+    home.disabled=false;
+    button.textContent='进入 S2';
+  }
 }
 function download(name,content){
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff',content],{type:'text/plain;charset=utf-8'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
