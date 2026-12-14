@@ -68,7 +68,7 @@ main{width:100%;max-width:1328px;min-height:0;flex:1}
 }
 
 /* 本地修复 2026-12-14：音量标签与滑块被挤成两行 → 改为图标 + 同行右对齐 */
-.controls label:not(.check):not(.sr){
+.controls label.volume{
   display:inline-flex;
   align-items:center;
   gap:8px;
@@ -78,14 +78,14 @@ main{width:100%;max-width:1328px;min-height:0;flex:1}
   line-height:0;
   color:var(--muted)
 }
-.controls label:not(.check):not(.sr)::before{
+.controls label.volume::before{
   content:"";
   flex:0 0 20px;
   width:20px;
   height:20px;
   background:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2353616b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 5 6 9H2v6h4l5 4z'/%3E%3Cpath d='M15.5 8.5a5 5 0 0 1 0 7'/%3E%3Cpath d='M19 5a9 9 0 0 1 0 14'/%3E%3C/svg%3E")
 }
-.controls label:not(.check):not(.sr)>input[type=range]{
+.controls label.volume>input[type=range]{
   flex:0 0 auto;
   width:120px;
   min-width:80px
