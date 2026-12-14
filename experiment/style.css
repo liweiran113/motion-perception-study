@@ -17,3 +17,52 @@ button,input,select{font:inherit}button,.button,input[type=text]{min-height:44px
 @media(max-width:900px){#advanced-controls[open]{flex-basis:100%}}
 
 .media .video-title{flex-wrap:nowrap;margin-bottom:4px}.media .video-title strong{white-space:nowrap}.media .video-title .focus{width:auto}#focus-choices:not([hidden]){display:inline-flex;gap:4px}#focus-choices button{min-width:44px}
+
+/* Responsive home and media */
+body{min-height:100vh;min-height:100svh;display:flex;flex-direction:column}
+header,footer{padding-inline:max(20px,calc((100vw - 1288px)/2))}
+main{width:100%;max-width:1328px;min-height:0;flex:1}
+.home-view{display:grid;align-content:center;padding-block:clamp(20px,4vh,44px) clamp(32px,9vh,92px)}
+.cover{align-items:start;margin:0}
+.cover>section:first-child{padding-top:0}
+.cover h1,.cover h2{margin-top:0}
+
+.device-page h1,.teaching-page h1{margin:2px 0 8px}
+.device-page>p,.teaching-page>p{margin-block:6px 10px}
+.device-page .media{margin-block:8px}
+.device-page .video-title{min-height:24px}
+.device-page .check{margin-top:8px}
+#device-state{font-size:14px;color:var(--muted)}
+.media video,.reference video{max-height:none;aspect-ratio:16/9;object-fit:contain}
+.reference video{max-width:680px}
+.reference-controls{margin:6px 0 10px}
+.reference .ref-instruction{margin-bottom:4px}
+.media[data-focus] video{width:min(100%,min(1100px,110dvh));max-height:none;margin-inline:auto}
+.review-player{position:static}
+.review-player video,.review-player .media[data-focus] video{max-height:none}
+@media(min-width:1180px) and (min-height:960px){.review-player{position:sticky}}
+
+.teaching-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:14px 0}
+.teaching-card{min-width:0;border:1px solid var(--line);background:#F7F9FB;padding:16px;border-radius:8px;font-size:16px;line-height:1.5}
+.teaching-card h2{margin:0 0 8px}
+.teaching-card p{margin:0 0 10px}
+.teaching-scale{color:#344E61;font-weight:600}
+.teaching-card summary{cursor:pointer;color:var(--blue);padding:7px 0}
+.teaching-card details p:first-of-type{margin-top:7px}
+.matrix>.desktop{align-self:start}
+.reference-guide{border-left:2px solid #A9BDCC;padding:0 0 0 8px;color:#334D60;margin-top:5px}
+.ref-guide-text{font-size:14px;line-height:1.5;margin:0 0 6px}
+.ref-open{min-height:40px;padding:5px 9px;font-size:14px}
+.reference-mobile{display:none}
+.reference-guide[hidden],.ref-open[hidden]{display:none}
+@media(max-width:900px){
+  .teaching-grid{grid-template-columns:minmax(0,1fr)}
+  .reference-mobile.active:not([hidden]){display:block;margin:5px 0 0}
+}
+@media(max-width:760px){
+  header,footer{padding-inline:12px}
+  .home-view{display:block;padding-block:16px 22px}
+  .cover{gap:16px}
+  .cover>section:first-child{padding:0}
+  .device-page,.teaching-page{padding:12px}
+}

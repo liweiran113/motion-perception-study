@@ -9,8 +9,19 @@ const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const label={upper_body:'语音驱动手势',path_conditioned:'路径条件下的全身动作'};
 let scale,instructions,questionSets;
 const orientation='<p class="notice orient">横屏更便于同时比较三个视频。</p>';
-const details=(m,open=false)=>'<details class="metric-explanation"'+(open?' open':'')+'><summary>'+esc(m.label)+' · 查看解释</summary><p>'+esc(m.question)+'</p><p>观察重点：'+esc(m.observation)+'</p><p><strong>1 分</strong> '+esc(m.anchor_1)+'<br><strong>5 分</strong> '+esc(m.anchor_5)+'</p></details>';
-let manifest,questions,api,current,player,dirty=false,busy=false,started=0;
+const details=(m,summary='查看解释')=>'<details class="metric-explanation"><summary>'+esc(summary==='查看解释'?m.label+' · '+summary:summary)+'</summary><p>'+esc(m.question)+'</p><p>观察重点：'+esc(m.observation)+'</p><p><strong>1 分</strong> '+esc(m.anchor_1)+'<br><strong>5 分</strong> '+esc(m.anchor_5)+'</p></details>';
+const teachingCopy={
+  upper_body_naturalness:['上半身动作是否自然、连贯。','明显僵硬','自然流畅'],
+  speech_motion_alignment:['动作节奏和强调是否与语音匹配。','明显不匹配','高度匹配'],
+  style_similarity:['与参考的动作幅度、快慢和习惯是否相似。','明显不同','高度相似'],
+  full_body_naturalness:['全身动作是否自然、协调。','明显不协调','自然协调'],
+  foot_contact_stability:['支撑时是否出现滑动、漂浮或穿地。','问题频繁','几乎无问题'],
+  path_following_accuracy:['角色移动位置是否沿目标路径前进。','明显偏离','几乎始终沿路径']
+};
+const scoreOrder='先完整观看，再分别给 A、B、C 评分。表现相近可以同分。';
+const refNeeded='请先完整观看风格参考，观看完成后即可评价此项。';
+const refComplete='风格参考已看完，可以评价参考风格相似度。';
+let manifest,api,current,player,dirty=false,busy=false,started=0;
 const profileKey='trajpg-v3-profiles';
 const profiles=()=>JSON.parse(store.getItem(profileKey)||'{}');
 const remember=(code,record)=>{
@@ -23,12 +34,12 @@ const readKey=key=>JSON.parse(store.getItem(key)||'null');
 let keepDraft=null,screenLifetime=new AbortController();
 const saveMessage=(practice,message)=>practice?'练习进度'+message:message;
 const policyText='本实验用于评价生成的人体动作。每个试次会同时显示三个匿名视频，它们对应同一条语音或同一条目标路径。请先以正常速度完整观看一次，再按评价指标分别给 A、B、C 评分。评分没有标准答案，请按照第一感受和实际观察作答。网站不会显示算法名称，请只根据视频中的动作判断。';
-function show(html){screenLifetime.abort();screenLifetime=new AbortController();const old=player;player=null;old?.dispose();keepDraft=null;dirty=false;app.innerHTML=html;window.scrollTo(0,0);}
-function card(html){show('<section class="card narrow stack">'+html+'</section>');}
+function show(html,view=''){screenLifetime.abort();screenLifetime=new AbortController();const old=player;player=null;old?.dispose();keepDraft=null;dirty=false;app.className=view;app.innerHTML=html;window.scrollTo(0,0);}
+function card(html,layout='narrow'){show('<section class="card stack '+layout+'">'+html+'</section>');}
 function error(message){get('error').textContent=message;}
 function consent(){
   const saved=Object.keys(profiles());
-  show('<div class="cover"><section><h1>匿名人体动作感知评价</h1><p>'+policyText+'</p><p>每段视频约 10 秒。'+esc(instructions.rating_instruction)+'</p></section><section class="card stack"><h2>参与入口</h2><p class="notice">内部联调预览 · 正式收集已关闭，请使用测试编号。</p><p>请佩戴耳机，在安静环境中自愿参与。系统保存匿名评分及播放和故障记录，用于学术研究。</p><p>'+esc(instructions.browser_instruction)+'</p><div class="row"><button id="new">'+esc(instructions.new_id_label)+'</button><button id="return" class="secondary">'+esc(instructions.existing_id_label)+'</button></div>'+(saved.length?'<button id="switch" class="secondary">'+esc(instructions.switch_id_label)+'</button>':'')+'</section></div>');
+  show('<div class="cover"><section><h1>匿名人体动作感知评价</h1><p>'+policyText+'</p><p>每段视频约 10 秒。'+esc(instructions.rating_instruction)+'</p></section><section class="card stack"><h2>参与入口</h2><p class="notice">内部联调预览 · 正式收集已关闭，请使用测试编号。</p><p>请佩戴耳机，在安静环境中自愿参与。系统保存匿名评分及播放和故障记录，用于学术研究。</p><p>'+esc(instructions.browser_instruction)+'</p><div class="row"><button id="new">'+esc(instructions.new_id_label)+'</button><button id="return" class="secondary">'+esc(instructions.existing_id_label)+'</button></div>'+(saved.length?'<button id="switch" class="secondary">'+esc(instructions.switch_id_label)+'</button>':'')+'</section></div>','home-view');
   get('new').onclick=()=>entry(true);get('return').onclick=()=>entry(false);
   if(saved.length)get('switch').onclick=selector;
 }
@@ -62,33 +73,62 @@ function route(first=false){
   if(current.index||current.practice_done||current.draft||readKey(scoped(current,t,'draft'))||readKey(scoped(current,t,'pending')))return trial();
   if(!current.practice_done&&current.session_id==='S1'){
     const practiceIndex=manifest.practice_trials.findLastIndex(item=>readKey(scoped(current,item,'pending'))||readKey(scoped(current,item,'draft')));
-    if(practiceIndex>=0)return trial(true,practiceIndex);
+    if(practiceIndex>=0){
+      const practice=manifest.practice_trials[practiceIndex];
+      if(readKey(scoped(current,practice,'draft'))?.teachingPending)return teachPractice(practiceIndex);
+      return trial(true,practiceIndex);
+    }
   }
   if(!first)return device();
   card('<h1>请记下你的匿名编号</h1><output class="receipt">'+esc(current.code.toUpperCase())+'</output><p>请截图或记下编号。第二场建议间隔 24 小时，并使用同一编号。</p><button id="ok">开始设备检查</button>');
   get('ok').onclick=device;
 }
+function candidateCards(t,canFocus){
+  return t.candidates.map((candidate,i)=>{
+    const letter='ABC'[i];
+    return '<article><div class="row video-title"><strong>视频 '+letter+'</strong>'+(canFocus?'<button class="secondary focus">放大</button>':'')+'</div><video aria-label="视频 '+letter+'" muted playsinline preload="auto" src="'+esc(candidate.video_url)+'"></video><small class="status">加载中</small><button class="secondary retry" hidden>重新加载</button></article>';
+  }).join('');
+}
 function device(){
   const t=manifest.practice_trials[0];
-  card('<div class="kicker">场次 '+current.session_id+' · 设备检查</div><h1>确认画面、声音与操作</h1>'+orientation+'<p>佩戴耳机，点击播放测试音并调节音量。确认三个预览画面加载成功。</p><div class="row"><button id="listen" class="secondary">播放 / 暂停测试音</button><label>音量 <input type="range" id="vol" min="0" max="1" step=".05" value="1"></label></div><audio id="sample" preload="auto" src="'+esc(t.audio_url)+'"></audio><div class="media">'+t.candidates.map((c,i)=>'<article><b>'+'ABC'[i]+'</b><video muted playsinline preload="auto" src="'+esc(c.video_url)+'"></video><small class="status">正在加载</small></article>').join('')+'</div><p id="network" class="muted" role="status"></p><p id="error" class="error" role="alert"></p><label class="check"><input id="device-ok" type="checkbox">我能看清画面并听到声音</label><button id="go" disabled>查看评价指标</button>');
-  const videos=[...app.querySelectorAll('video')],audio=get('sample'),begin=performance.now();
-  const proceed=get('go'), confirmation=get('device-ok'), network=get('network');
-  let heard=false,reported=false;
-  function sync(){
-    if(!proceed.isConnected)return;
-    videos.forEach(v=>v.nextElementSibling.textContent=v.error?'加载失败':v.readyState>=2?'已就绪':'正在加载');
-    const loaded=videos.every(v=>v.readyState>=2&&!v.error);
-    if(loaded&&!reported){reported=true;network.textContent='三个视频加载完成（'+((performance.now()-begin)/1000).toFixed(1)+' 秒）';}
-    proceed.disabled=!(heard&&loaded&&confirmation.checked);
+  card('<div class="kicker">场次 '+current.session_id+' · 设备检查</div><h1>确认画面、声音与操作</h1>'+orientation+'<p>戴上耳机，播放测试画面和声音。确认三段动作清晰、声音可听见后再继续。</p><div class="media">'+candidateCards(t,false)+'</div><audio id="sound" src="'+esc(t.audio_url)+'" preload="auto"></audio><div class="controls"><div class="row"><button id="listen" disabled>播放测试视频与声音</button><button id="replay" class="secondary" disabled>重播</button><label>音量 <input id="volume" type="range" min="0" max="1" step=".05" value="1"></label></div><p id="device-state" role="status">加载中</p><p id="media-error" class="error" role="alert"></p><button id="retry-audio" class="secondary" hidden>重试共享音轨</button></div><label class="check"><input id="device-ok" type="checkbox" disabled>我能看清动作并听到声音</label><div class="row"><button id="go" disabled>查看评价指标</button><button id="switch-device" class="secondary">切换编号</button><button id="leave-device" class="secondary">返回首页</button></div>','device-page');
+  const proceed=get('go'),confirmation=get('device-ok');
+  function check(){
+    const verified=player?.stats.verified===true;
+    confirmation.disabled=!verified;
+    if(!verified)confirmation.checked=false;
+    proceed.disabled=!verified||!confirmation.checked;
   }
-  videos.forEach(v=>{v.oncanplay=sync;v.onerror=()=>{if(!proceed.isConnected)return;error('测试视频加载失败。请检查解压后的文件是否完整。');sync()}});
-  get('listen').onclick=()=>{if(!audio.paused)audio.pause();else audio.play().catch(e=>error(e.message));};
-  audio.onplaying=()=>{heard=true;sync()};audio.volume=Number(store.getItem('trajpg-volume')??1);get('vol').value=audio.volume;get('vol').oninput=e=>{audio.volume=+e.target.value;store.setItem('trajpg-volume',audio.volume);};get('device-ok').onchange=sync;
-  get('go').onclick=()=>{audio.pause();teach();};sync();
+  player=synchronize(app,t,check,null,{deviceCheck:true});
+  confirmation.onchange=check;
+  proceed.onclick=()=>{if(!proceed.disabled)afterDevice();};
+  function leave(destination){
+    sessionStorage.removeItem(profileKey);
+    destination();
+  }
+  get('switch-device').onclick=()=>leave(selector);
+  get('leave-device').onclick=()=>leave(consent);
+  check();
 }
-function teach(){
-  card('<div class="kicker">评分教学</div><h1>先看什么，再怎么打分</h1><p>'+esc(instructions.rating_instruction)+'</p><p>'+scale.map((s,i)=>(i+1)+' '+s).join('　')+'</p>'+Object.keys(label).map(p=>'<h2>'+label[p]+'</h2>'+questions[p].map(m=>details(m,true)).join('')).join('')+'<button id="go">继续</button>');
-  get('go').onclick=()=>{if(current.session_id==='S1'&&!current.practice_done && current.index===0)trial(true);else block(false);};
+function teach(t,title,button,onContinue,kicker){
+  const cards=questionSets[t.question_set].map(metric=>{
+    const [tip,low,high]=teachingCopy[metric.metric_id];
+    return '<article class="teaching-card"><h2>'+esc(metric.label)+'</h2><p>'+esc(tip)+'</p><p class="teaching-scale">1 '+esc(low)+' → 5 '+esc(high)+'</p>'+details(metric,'详细说明')+'</article>';
+  }).join('');
+  card('<div class="kicker">'+esc(kicker)+'</div><h1>'+esc(title)+'</h1><p>'+esc(scoreOrder)+'</p><div class="teaching-grid">'+cards+'</div><button id="go">'+esc(button)+'</button>','teaching-page');
+  get('go').onclick=onContinue;
+}
+function teachPractice(index){
+  const t=manifest.practice_trials[index];
+  teach(t,label[t.panel],'继续',()=>{
+    const key=scoped(current,t,'draft');
+    if(readKey(key)?.teachingPending)store.setItem(key,JSON.stringify({trial_id:t.trial_id}));
+    trial(true,index);
+  },'评分教学 · 操作练习');
+}
+function afterDevice(){
+  if(current.session_id==='S1'&&!current.practice_done&&current.index===0)teachPractice(0);
+  else block(false);
 }
 function block(switching){
   if(current.completion_receipt)return receipt();
@@ -97,12 +137,9 @@ function block(switching){
     card('<div class="kicker">任务切换</div><h1>上一部分已完成</h1><p>接下来切换至「'+label[t.panel]+'」，评价重点随之改变。</p><button id="go">继续</button>');
     get('go').onclick=()=>block(false);return;
   }
-  const description=t.panel==='upper_body'
-    ?'请分别评价'+questions[t.panel].map(m=>esc(m.label)).join('、')+'。'
-    :'画面中的标线为目标路径。请关注全身动作、脚部接触及路径跟随。此任务不评价语音风格。';
-  card('<div class="kicker">场次 '+current.session_id+'</div><h1>'+label[t.panel]+'</h1><p>'+description+'</p>'+questions[t.panel].map(m=>details(m)).join('')+'<button id="go">我已理解，继续</button>');
-  get('go').onclick=()=>trial();
+  teach(t,label[t.panel],'我已理解，继续',()=>trial(),'场次 '+current.session_id);
 }
+
 function trial(practice=false,practiceIndex=0){
   const profile=current;
   const t=practice?manifest.practice_trials[practiceIndex]:profile.trials[profile.index];
@@ -127,22 +164,38 @@ function trial(practice=false,practiceIndex=0){
   const formalDone=current.index, total=current.trials.length;
   const visibleIndex=formalDone+1;
   const status=practice?'练习评分仅用于熟悉操作':'未保存';
+  const styleGuide=(className,slot='')=>'<div class="reference-guide '+className+'" data-slot="'+slot+'" tabindex="-1"><p class="ref-guide-text"></p><button type="button" class="secondary ref-open">观看风格参考</button></div>';
   show('<section class="trial-title"><div class="row spread"><div><div class="kicker">场次 '+current.session_id+(practice?' · 操作练习':' · 第 '+visibleIndex+' / '+total+' 题')+'</div><h1>'+title+ '</h1><small>'+esc(instructions.current_id_label)+' '+esc(profile.code.toUpperCase())+'</small></div><div class="row"><button class="secondary" id="switch-trial">'+esc(instructions.switch_id_label)+'</button><button class="secondary" id="leave">保存状态与退出</button></div></div><div class="progress" aria-label="当前场次进度"><i style="width:'+formalDone/total*100+'%"></i></div></section>'+orientation+
-    (t.reference_video?'<details class="reference"><summary>风格参考 · <span id="ref-status">'+(referenceWatched?'已看完，可回看':'请完整观看一次')+'</span></summary><video controls playsinline preload="metadata" id="ref" '+(t.reference_audio?'muted':'')+' src="'+esc(t.reference_video.video_url)+'"></video>'+(t.reference_audio?'<audio id="refSound" src="'+esc(t.reference_audio)+'" preload="auto"></audio>':'')+'<button id="retry-ref" class="secondary" hidden>重试参考视频</button></details>':'<div class="target"><img src="'+esc(t.target_path_image)+'" alt="目标路径"><span>目标路径</span></div>')+
-    '<div class="review-player"><div id="media" class="media">'+t.candidates.map((c,i)=>'<article><div class="row video-title"><strong>视频 '+list[i]+'</strong><button class="secondary focus">放大</button></div><video aria-label="视频 '+list[i]+'" muted playsinline preload="auto" src="'+esc(c.video_url)+'"></video><small class="status">正在加载…</small><button class="secondary retry" hidden>重新加载</button></article>').join('')+'</div>'+
+    (t.reference_video?'<details class="reference"><summary>风格参考 · <span id="ref-status">'+(referenceWatched?'已看完，可回看':'请完整观看一次')+'</span></summary><p class="ref-instruction">点击播放，完整观看一次。参考视频用于比较整体动作风格。</p><p id="ref-error" class="error" role="alert"></p><div class="reference-controls row"><button id="retry-ref" class="secondary" hidden>重试参考视频</button><button id="back-to-score" class="secondary">返回评分</button></div><video controls playsinline preload="metadata" id="ref" '+(t.reference_audio?'muted':'')+' src="'+esc(t.reference_video.video_url)+'"></video>'+(t.reference_audio?'<audio id="refSound" src="'+esc(t.reference_audio)+'" preload="auto"></audio>':'')+'</details>':'<div class="target"><img src="'+esc(t.target_path_image)+'" alt="目标路径"><span>目标路径</span></div>')+
+    '<div class="review-player"><div id="media" class="media">'+candidateCards(t,true)+'</div>'+
     '<audio src="'+esc(t.audio_url)+'" id="sound" preload="auto"></audio><div class="controls"><div class="row"><button id="play" disabled>播放</button><button class="secondary" id="replay">重播</button><details id="advanced-controls"><summary>高级控制</summary><div class="row"><button id="prev" class="secondary advanced" disabled>上一帧</button><button id="next-frame" class="secondary advanced" disabled>下一帧</button><label>速度 <select id="speed" class="advanced" disabled><option value="1">1×</option><option value="0.5">0.5×</option><option value="0.25">0.25×</option></select></label><label class="check"><input id="loop" class="advanced" type="checkbox" disabled>循环</label></div></details><span id="focus-choices" hidden aria-label="切换放大视频">'+Array.from(list,(slot,i)=>'<button class="secondary" data-index="'+i+'" aria-label="放大视频 '+slot+'">'+slot+'</button>').join('')+'</span><button id="exit-focus" class="secondary" hidden>恢复三视频</button><button id="fullscreen" class="secondary" hidden>全屏</button></div><div class="row"><label class="sr" for="seek">共享进度</label><input id="seek" type="range" min="0" max="'+t.duration_sec+'" step="'+1/t.evaluation_fps+'" value="0"><small id="time"></small><button id="mute" class="secondary" aria-pressed="false">静音</button><label>音量 <input id="volume" type="range" min="0" max="1" step=".05" value="1"></label></div><p id="media-error" class="error" role="alert"></p><button id="retry-audio" class="secondary" hidden>重试共享音轨</button></div></div>'+
-    '<section class="card score"><div class="row spread"><h2>评价评分</h2><small>'+scale.map((v,i)=>(i+1)+' '+v).join('　')+'</small></div><p class="muted rating-instruction">'+esc(instructions.rating_instruction)+'</p><div class="row slots" aria-label="选择要评分的视频">'+Array.from(list,(s,i)=>'<button class="secondary slot" data-slot="'+i+'" aria-pressed="'+(i===0)+'">视频 '+s+'</button>').join('')+'</div><div class="matrix"><span class="desktop"></span>'+ms.map(m=>'<span class="desktop"><b>'+esc(m.label)+'</b></span>').join('')+
-    Array.from(list,(s,i)=>'<strong class="desktop">视频 '+s+'</strong>'+ms.map((m,j)=>'<fieldset class="rating '+(i===0?'active':'')+'" data-slot="'+i+'" data-metric="'+esc(m.metric_id)+'" aria-label="'+esc('视频 '+s+' '+m.label)+'" '+(completed?'':'disabled')+'><legend>'+esc(m.label)+'</legend>'+scale.map((v,k)=>'<label class="rate"><input type="radio" name="r'+i+j+'" value="'+(k+1)+'" aria-label="'+(k+1)+' '+v+'" '+(matching?.ratings?.[i]?.[j]===k+1?'checked':'')+'>'+(k+1)+'</label>').join('')+'</fieldset>').join('')).join('')+'</div>'+
-    ms.map(m=>details(m)).join('')+'<p id="gate" class="muted">'+(completed?'已完整观看':'请先在三视频模式下以 1× 速度完整观看一次。')+'</p><p id="pending-note" class="notice" role="status" hidden>上一条提交尚未确认，将按原评分重试。</p><p class="error" id="error" role="alert"></p><div class="row spread"><span id="save-state" role="status">'+status+'</span><div class="row"><button id="issue" class="secondary">报告技术故障</button><button id="submit" disabled>'+(practice?'完成练习':'保存并继续')+'</button></div></div></section>');
+    '<section class="card score"><div class="row spread"><h2 id="score-heading" tabindex="-1">评价评分</h2><small>'+scale.map((v,i)=>(i+1)+' '+v).join('　')+'</small></div><p class="muted rating-instruction">'+esc(instructions.rating_instruction)+'</p><div class="row slots" aria-label="选择要评分的视频">'+Array.from(list,(s,i)=>'<button class="secondary slot" data-slot="'+i+'" aria-pressed="'+(i===0)+'">视频 '+s+'</button>').join('')+'</div><div class="matrix"><span class="desktop"></span>'+ms.map(m=>'<div class="desktop"><b>'+esc(m.label)+'</b>'+(referenceId&&m.metric_id==='style_similarity'?styleGuide('reference-desktop'):'')+'</div>').join('')+
+    Array.from(list,(s,i)=>'<strong class="desktop">视频 '+s+'</strong>'+ms.map((m,j)=>(referenceId&&m.metric_id==='style_similarity'?styleGuide('reference-mobile '+(i===0?'active':''),i):'')+'<fieldset class="rating '+(i===0?'active':'')+'" data-slot="'+i+'" data-metric="'+esc(m.metric_id)+'" aria-label="'+esc('视频 '+s+' '+m.label)+'" '+(completed?'':'disabled')+'><legend>'+esc(m.label)+'</legend>'+scale.map((v,k)=>'<label class="rate"><input type="radio" name="r'+i+j+'" value="'+(k+1)+'" aria-label="'+(k+1)+' '+v+'" '+(matching?.ratings?.[i]?.[j]===k+1?'checked':'')+'>'+(k+1)+'</label>').join('')+'</fieldset>').join('')).join('')+'</div>'+
+    ms.map(m=>details(m)).join('')+'<p id="gate" class="muted" role="status">'+(completed?'已完整观看':'请先在三视频模式下以 1× 速度完整观看一次。')+'</p><p id="pending-note" class="notice" role="status" hidden>上一条提交尚未确认，将按原评分重试。</p><p class="error" id="error" role="alert"></p><div class="row spread"><span id="save-state" role="status">'+status+'</span><div class="row"><button id="issue" class="secondary">报告技术故障</button><button id="submit" disabled>'+(practice?'完成练习':'保存并继续')+'</button></div></div></section>');
   started=performance.now();
   function values(){return Array.from(list,(_,i)=>ms.map((_,j)=>Number(app.querySelector('input[name=r'+i+j+']:checked')?.value||0)));}
+  let refTrigger=null,referenceFailed=false;
   function gate(){
     if(!player)return;
     const watched=player.stats.watched;
     if(pending)showPendingRatings();
     app.querySelectorAll('.advanced').forEach(e=>e.disabled=!watched);
     app.querySelectorAll('.rating').forEach(e=>e.disabled=busy||Boolean(pending)||!watched||(e.dataset.metric==='style_similarity'&&!referenceWatched));
-    get('gate').textContent=!watched?'请先在三视频模式下以 1× 速度完整观看一次。':referenceWatched?'已完成观看，可以评分或回看。':'请先完整观看风格参考，即可评价参考风格相似度。';
+    const scores=values().flat(),missing=scores.filter(value=>!value).length;
+    const nextSteps=[];
+    if(!watched)nextSteps.push('完整观看三段候选视频（1×）');
+    if(!referenceWatched)nextSteps.push('完整观看风格参考并完成风格评分');
+    if(missing&&(referenceWatched||scores.some((score,i)=>!score&&ms[i%ms.length].metric_id!=='style_similarity')))nextSteps.push('填完剩余 '+missing+' 项评分');
+    get('gate').textContent=pending?'保存确认后将进入下一步。':nextSteps.length?'提交前还需'+nextSteps.join('，以及')+'。':'评分已填写完整，可以提交。';
+    if(referenceId){
+      get('ref-status').textContent=referenceFailed?'暂时无法播放':referenceWatched?'已看完，可回看':'请完整观看一次';
+      const note=!referenceWatched?refNeeded:watched?refComplete:'风格参考已看完。请先完整观看三段候选视频。';
+      app.querySelectorAll('.reference-guide').forEach(guide=>{
+        guide.hidden=Boolean(pending);
+        guide.querySelector('.ref-guide-text').textContent=note;
+        guide.querySelector('.ref-open').hidden=referenceWatched;
+      });
+    }
     const submit=get('submit');
     submit.textContent=pending?(busy?'正在确认…':'按原评分重试'):practice?'完成练习':'保存并继续';
     submit.disabled=busy||!(pending||(watched&&referenceWatched&&values().flat().every(Boolean)));
@@ -170,19 +223,39 @@ function trial(practice=false,practiceIndex=0){
     return Promise.resolve();
   }
   get('advanced-controls').open=!matchMedia('(max-width: 900px)').matches;
-  player=synchronize(app,t,({referenceComplete}={})=>{
+  player=synchronize(app,t,({referenceComplete,referenceError}={})=>{
+    if(referenceError!==undefined)referenceFailed=referenceError;
     if(referenceComplete){
       referenceWatched=true;
       store.setItem(referenceKey,JSON.stringify([...new Set([...(readKey(referenceKey)||[]),referenceId])]));
-      get('ref-status').textContent='已看完，可回看';
+
     }
     gate();saveDraft();
   },matching);
+  if(referenceId){
+    const reference=get('ref').closest('details');
+    app.querySelectorAll('.ref-open').forEach(button=>button.onclick=()=>{
+      refTrigger=button.closest('.reference-guide');
+      player.pause();
+      reference.open=true;
+      reference.querySelector('summary').focus({preventScroll:true});
+      reference.scrollIntoView({block:'start'});
+    });
+    get('back-to-score').onclick=()=>{
+      player.pauseReference();
+      reference.open=false;
+      const target=refTrigger&&!refTrigger.hidden?refTrigger:get('score-heading');
+      const candidatePanel=app.querySelector('.review-player');
+      const sticky=getComputedStyle(candidatePanel).position==='sticky'?candidatePanel.offsetHeight:0;
+      target.focus({preventScroll:true});
+      window.scrollTo(0,window.scrollY+target.getBoundingClientRect().top-sticky-12);
+    };
+  }
   if(completed)player.stats.watched=true;
   keepDraft=()=>saveDraft(false);
   app.querySelectorAll('.slot').forEach(b=>b.onclick=()=>{
     app.querySelectorAll('.slot').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
-    app.querySelectorAll('.rating').forEach(f=>f.classList.toggle('active',f.dataset.slot===b.dataset.slot));
+    app.querySelectorAll('.rating,.reference-mobile').forEach(f=>f.classList.toggle('active',f.dataset.slot===b.dataset.slot));
     app.querySelectorAll('.media article').forEach((box,i)=>box.classList.toggle('rating-current',i===Number(b.dataset.slot)));
   });
   app.querySelector('.slot').click();
@@ -248,8 +321,8 @@ function trial(practice=false,practiceIndex=0){
       get('save-state').textContent='正在保存…';
       if(practice&&practiceIndex+1<manifest.practice_trials.length){
         const next=manifest.practice_trials[practiceIndex+1];
-        store.setItem(scoped(profile,next,'draft'),JSON.stringify({trial_id:next.trial_id}));
-        store.removeItem(pendingKey);store.removeItem(draftKey);busy=false;trial(true,practiceIndex+1);return;
+        store.setItem(scoped(profile,next,'draft'),JSON.stringify({trial_id:next.trial_id,teachingPending:true}));
+        store.removeItem(pendingKey);store.removeItem(draftKey);busy=false;teachPractice(practiceIndex+1);return;
       }
       const record=await api.mutate(profile,practice?'practice':'submit',pending);
       if(practice?!record.practice_done:!record.submission_id)throw Error('等待服务端回执');
@@ -282,7 +355,6 @@ async function initialize(){
     if(manifest.collection_enabled!==false)throw Error('当前交付为内部联调，需保持正式收集关闭。');
     scale=Object.values(sets.scale);
     questionSets=Object.fromEntries(Object.entries(sets.question_sets).map(([key,value])=>[key,value.metrics]));
-    questions={upper_body:questionSets.upper_body_v2,path_conditioned:questionSets.path_v2};
     for(const t of manifest.practice_trials)t.candidates.sort((a,b)=>a.anonymous_slot.localeCompare(b.anonymous_slot));
     api=backend(manifest);
     get('environment').textContent='内部联调 · 正式收集关闭';

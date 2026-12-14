@@ -1,23 +1,30 @@
 (() => {
 'use strict';
-function synchronize(root,trial,notify,restore) {
+function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
   const videos=[...root.querySelectorAll('.media video')];
   const sound=root.querySelector('#sound'),ref=root.querySelector('#ref'),refSound=root.querySelector('#refSound');
   const controls=new Map([...root.querySelectorAll('[id]')].map(node=>[node.id,node]));
   const find=id=>controls.get(id);
-  const range=find('seek'),play=find('play'),speed=find('speed'),loop=find('loop');
+  const range=find('seek'),play=find(deviceCheck?'listen':'play'),speed=find('speed'),loop=find('loop');
+  const replay=find('replay'),deviceState=find('device-state');
+  const playbackRate=()=>Number(speed?.value||1);
+  const tracks=[...videos,sound];
+  const lifetime=new AbortController();
+  const observe=(target,type,callback)=>target.addEventListener(type,callback,{signal:lifetime.signal});
   const frame=1/trial.evaluation_fps;
   const stats={watched:false,watch_seconds:0,max_drift_seconds:0,corrections:0,events:[]};
   let playing=false, starting=false, generation=0, focus=-1, contiguous=restore?.playback?.contiguous||0,last=0,raf=0,disposed=false;
   let restored=false, referenceFromStart=false, resumeTimer=0, waitingTimer=0, retries=0;
+  let devicePhase='initial',devicePlayOrigin=null,devicePlayFailed=false;
+  if(deviceCheck)stats.verified=false;
   if(restore){Object.assign(stats,restore.playback?.stats, {watched:restore.watched===true,events:restore.events||[]});}
-  const log=(type,detail={})=>{if(stats.events.length<600)stats.events.push({type,time:+range.value,...detail})};
+  const log=(type,detail={})=>{if(stats.events.length<600)stats.events.push({type,time:clock(),...detail})};
   const active=()=>focus<0?videos:[videos[focus]];
   const clock=()=>active()[0].currentTime;
-  const stamp=t=>{range.value=t;find('time').textContent=t.toFixed(2)+' / '+trial.duration_sec.toFixed(2)+' 秒 · 帧 '+Math.min(Math.ceil(trial.duration_sec/frame)-1,Math.round(t/frame));};
+  const stamp=t=>{if(!range)return;range.value=t;find('time').textContent=t.toFixed(2)+' / '+trial.duration_sec.toFixed(2)+' 秒 · 帧 '+Math.min(Math.ceil(trial.duration_sec/frame)-1,Math.round(t/frame));};
   function seek(t){
     t=Math.max(0,Math.min(trial.duration_sec-frame,t));
-    [...videos,sound].forEach(v=>{if(v.readyState>0&&Math.abs(v.currentTime-t)>0.001)v.currentTime=t});
+    tracks.forEach(v=>{if(v.readyState>0&&Math.abs(v.currentTime-t)>0.001)v.currentTime=t});
     stamp(t);last=t;
   }
   function pause(reason='pause'){
@@ -25,56 +32,86 @@ function synchronize(root,trial,notify,restore) {
     const was=playing||starting;
     playing=false;starting=false;generation++;cancelAnimationFrame(raf);[...videos,sound].forEach(v=>v.pause());
     if(videos[0].readyState)seek(clock());
-    play.textContent='播放';if(was)log(reason);ready();
+    if(deviceCheck&&(was||devicePhase==='buffering'))devicePhase=reason==='buffering'||reason==='audio_buffering'?'buffering':'paused';
+    if(!deviceCheck)play.textContent='播放';
+    if(was)log(reason);ready();
     if(was&&!disposed)notify();
   }
   function ready(){
     if(disposed)return false;
-    const available=videos.every(v=>v.readyState>=2&&!v.error)&&sound.readyState>=2&&!sound.error;
+    const available=tracks.every(track=>track.readyState>=2&&!track.error);
     if(available&&!restored){restored=true;if(restore?.playback?.time)seek(restore.playback.time);}
-    play.disabled=!available&&!playing&&!starting;find('replay').disabled=!available||!stats.watched;range.disabled=!stats.watched;
+    play.disabled=deviceCheck?tracks.some(track=>track.error):!available&&!playing&&!starting;
+    replay.disabled=tracks.some(track=>track.readyState<1||track.error)||(!deviceCheck&&!stats.watched);
+    if(range)range.disabled=!stats.watched;
+    if(deviceCheck){
+      const failed=tracks.some(track=>track.error)||devicePlayFailed;
+      deviceState.textContent=failed?'播放失败':starting?'正在启动…':playing?'播放中':
+        devicePhase==='buffering'?'缓冲中…':devicePhase==='paused'?'已暂停':!available?'加载中':'可播放';
+      play.textContent=starting||playing?'暂停':devicePlayFailed?'重试播放':devicePhase==='paused'?'继续播放':'播放测试视频与声音';
+    }
     return available;
   }
   function tick(){
     if(!playing||disposed)return;
     const t=clock(), delta=t-last;
+    if(deviceCheck&&!stats.verified&&tracks.every((track,i)=>!track.paused&&track.currentTime>devicePlayOrigin[i]+0.05)){
+      stats.verified=true;
+      notify();
+    }
     if(delta>0&&delta<0.5){
       stats.watch_seconds+=delta;
-      if(!stats.watched && focus<0 && speed.value==='1')contiguous+=delta;
+      if(!deviceCheck&&!stats.watched&&focus<0&&playbackRate()===1)contiguous+=delta;
     }
     last=t;stamp(t);
-    for(const v of [...active().slice(1),sound]){
+    const followers=[...active().slice(1),sound];
+    let tolerance=frame;
+    if(deviceCheck){
+      const clocks=[t,...followers.map(track=>track.currentTime)];
+      const spread=Math.max(...clocks)-Math.min(...clocks);
+      stats.max_drift_seconds=Math.max(stats.max_drift_seconds,spread);
+      if(spread>frame)tolerance=frame/2;
+    }
+    for(const v of followers){
       const drift=Math.abs(v.currentTime-t);
       stats.max_drift_seconds=Math.max(stats.max_drift_seconds,drift);
-      if(drift>frame){v.currentTime=t;stats.corrections++;log('sync_correction',{drift});}
+      if(drift>tolerance){v.currentTime=t;stats.corrections++;log('sync_correction',{drift});}
     }
     if(active()[0].ended||t>=trial.duration_sec-0.015){finish();return}
     raf=requestAnimationFrame(tick);
   }
   function finish(){
     if(!playing)return;
-    if(focus<0&&speed.value==='1'&&contiguous>=trial.duration_sec-5*frame&&!stats.watched){
+    if(!deviceCheck&&focus<0&&playbackRate()===1&&contiguous>=trial.duration_sec-5*frame&&!stats.watched){
       stats.watched=true;log('complete_1x');
     }
     pause('ended');
-    if(loop.checked){seek(0);start()}
+    if(loop?.checked){seek(0);start()}
   }
   async function start(){
     // A replay can seek an already loaded track back to metadata-only state.
     // play() will wait for decoding while preserving the click gesture.
-    if(starting||playing||disposed||[...videos,sound].some(track=>track.readyState<1||track.error))return;
-    ref?.pause();
+    if(starting||playing||disposed||tracks.some(track=>track.error||!deviceCheck&&track.readyState<1))return;
+    pauseReference();
+    if(devicePlayFailed){devicePlayFailed=false;find('media-error').textContent='';}
     if(clock()>=trial.duration_sec-2*frame)seek(0);
     if(!stats.watched&&focus<0&&clock()<=frame)contiguous=0;
     seek(clock());last=clock();starting=true;
-    play.disabled=false;play.textContent='暂停';
+    if(deviceCheck){devicePlayOrigin=tracks.map(track=>track.currentTime);ready();}
+    else {play.disabled=false;play.textContent='暂停';}
     const attempt=++generation;
-    [...videos,sound].forEach(v=>v.playbackRate=Number(speed.value));
+    tracks.forEach(v=>v.playbackRate=playbackRate());
     try{
       await Promise.all([...active(),sound].map(v=>v.play()));
       if(disposed||generation!==attempt)return;
-      starting=false;playing=true;play.textContent='暂停';log('play',{speed:Number(speed.value),focus});raf=requestAnimationFrame(tick);
-    }catch(e){if(generation===attempt){pause();find('media-error').textContent='播放失败，请重试：'+e.message;log('play_error');}}
+      starting=false;playing=true;play.textContent='暂停';ready();log('play',{speed:playbackRate(),focus});raf=requestAnimationFrame(tick);
+     }catch(e){
+      if(generation!==attempt||disposed)return;
+      if(deviceCheck){stats.verified=false;devicePlayFailed=true;}
+      pause();
+      find('media-error').textContent=deviceCheck?'测试画面或声音未能播放，请重试。':'播放失败，请重试：'+e.message;
+      log('play_error');
+    }
   }
   const toggle=()=>{retries=0;if(playing||starting)pause();else start();};
   function buffer(track,reason){
@@ -92,22 +129,26 @@ function synchronize(root,trial,notify,restore) {
     },180);
   }
   play.onclick=toggle;
-  find('replay').onclick=()=>{pause();seek(0);contiguous=0;log('replay');start()};
-  range.oninput=()=>{if(!stats.watched)return;const target=Number(range.value);pause();seek(target);log('seek');notify();};
-  speed.onchange=()=>{const was=playing;pause();log('speed',{value:speed.value});if(was)start()};
-  loop.onchange=()=>log('loop',{enabled:loop.checked});
+  replay.onclick=()=>{pause();seek(0);contiguous=0;log('replay');start()};
+  if(range)range.oninput=()=>{if(!stats.watched)return;const target=Number(range.value);pause();seek(target);log('seek');notify();};
+  if(speed)speed.onchange=()=>{const was=playing;pause();log('speed',{value:speed.value});if(was)start()};
+  if(loop)loop.onchange=()=>log('loop',{enabled:loop.checked});
   sound.volume=Number(localStorage.getItem('trajpg-volume')??1);find('volume').value=sound.volume;
-  sound.muted=localStorage.getItem('trajpg-muted')==='true';find('mute').setAttribute('aria-pressed',String(sound.muted));
+  sound.muted=!deviceCheck&&localStorage.getItem('trajpg-muted')==='true';
+  if(!deviceCheck)find('mute').setAttribute('aria-pressed',String(sound.muted));
   find('volume').oninput=e=>{sound.volume=Number(e.target.value);localStorage.setItem('trajpg-volume',sound.volume);if(refSound)refSound.volume=sound.volume};
-  find('mute').onclick=e=>{sound.muted=!sound.muted;localStorage.setItem('trajpg-muted',sound.muted);if(refSound)refSound.muted=sound.muted;e.target.setAttribute('aria-pressed',String(sound.muted));};
+  if(!deviceCheck)find('mute').onclick=e=>{sound.muted=!sound.muted;localStorage.setItem('trajpg-muted',sound.muted);if(refSound)refSound.muted=sound.muted;e.target.setAttribute('aria-pressed',String(sound.muted));};
   function step(n){if(!stats.watched)return;pause();seek((Math.round(clock()/frame)+n)*frame);log('frame',{step:n})}
-  find('prev').onclick=()=>step(-1);find('next-frame').onclick=()=>step(1);
+  if(!deviceCheck){find('prev').onclick=()=>step(-1);find('next-frame').onclick=()=>step(1);}
   function key(e){if(e.repeat||e.target.matches('button,input,select,summary,video,textarea,a'))return;
     if(e.code==='Space'){e.preventDefault();toggle()}
     if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();step(e.key==='ArrowLeft'?-1:1)}
   }
-  function hidden(){if(document.hidden){log('background');pause('background');ref?.pause();notify();}}
-  document.addEventListener('keydown',key);document.addEventListener('visibilitychange',hidden);
+  function pauseReference(){ref?.pause();refSound?.pause();}
+  function hidden(){if(document.hidden){log('background');pause('background');pauseReference();notify();}}
+  if(!deviceCheck)observe(document,'keydown',key);
+  observe(document,'visibilitychange',hidden);
+  observe(window,'pagehide',()=>{pause('background');pauseReference();});
   function setFocus(i){
     if(i===focus)return;
     const t=clock();pause();
@@ -121,47 +162,71 @@ function synchronize(root,trial,notify,restore) {
     find('exit-focus').hidden=i<0;find('fullscreen').hidden=i<0;seek(i<0&&!stats.watched?0:t);log('focus',{slot:i});notify();
   }
   const focusChoices=find('focus-choices');
-  focusChoices.querySelectorAll('button').forEach(button=>button.onclick=()=>setFocus(Number(button.dataset.index)));
-  find('exit-focus').onclick=()=>setFocus(-1);
-  find('fullscreen').onclick=()=>{const v=videos[focus];if(v?.requestFullscreen)v.requestFullscreen().catch(()=>v.webkitEnterFullscreen?.());else v?.webkitEnterFullscreen?.()};
+  if(!deviceCheck){
+    focusChoices.querySelectorAll('button').forEach(button=>button.onclick=()=>setFocus(Number(button.dataset.index)));
+    find('exit-focus').onclick=()=>setFocus(-1);
+    find('fullscreen').onclick=()=>{const v=videos[focus];if(v?.requestFullscreen)v.requestFullscreen().catch(()=>v.webkitEnterFullscreen?.());else v?.webkitEnterFullscreen?.()};
+  }
   videos.forEach((v,i)=>{
     const box=v.closest('article'),status=box.querySelector('.status'),retry=box.querySelector('.retry');
-    box.querySelector('.focus').onclick=()=>setFocus(i);
-    v.onclick=()=>setFocus(i);
-    v.addEventListener('loadeddata',()=>{status.textContent='已就绪';retry.hidden=true;log('loaded',{slot:i});ready()});
-    v.addEventListener('canplay',ready);
-    v.addEventListener('waiting',()=>{if(active().includes(v))buffer(v,'buffering')});
-    v.addEventListener('error',()=>{pause();status.textContent='加载失败';retry.hidden=false;log('media_error',{slot:i})});
-    v.addEventListener('ended',()=>{if(v===active()[0])finish()});
-    retry.onclick=()=>{status.textContent='正在加载…';v.load();};
+    if(!deviceCheck){box.querySelector('.focus').onclick=()=>setFocus(i);v.onclick=()=>setFocus(i);}
+    observe(v,'loadeddata',()=>{status.textContent='可播放';retry.hidden=true;log('loaded',{slot:i});ready()});
+    observe(v,'canplay',ready);
+    observe(v,'waiting',()=>{if(active().includes(v))buffer(v,'buffering')});
+    observe(v,'error',()=>{
+      if(deviceCheck){stats.verified=false;find('media-error').textContent='测试视频加载失败，请重新加载。';}
+      pause();status.textContent='加载失败';retry.hidden=false;log('media_error',{slot:i});
+      if(deviceCheck)notify();
+    });
+    observe(v,'ended',()=>{if(v===active()[0])finish()});
+    retry.onclick=()=>{status.textContent='加载中';if(deviceCheck)find('media-error').textContent='';v.load();ready();};
   });
-  sound.oncanplay=ready;sound.onerror=()=>{pause();find('media-error').textContent='共享音轨加载失败，请重试或报告技术故障。';find('retry-audio').hidden=false;log('audio_error')};
-  sound.onwaiting=()=>{buffer(sound,'audio_buffering')};
+  observe(sound,'canplay',ready);
+  observe(sound,'error',()=>{
+    if(deviceCheck)stats.verified=false;
+    pause();find('media-error').textContent='共享音轨加载失败，请重试。';find('retry-audio').hidden=false;log('audio_error');
+    if(deviceCheck)notify();
+  });
+  observe(sound,'waiting',()=>buffer(sound,'audio_buffering'));
   find('retry-audio').onclick=()=>{find('media-error').textContent='';find('retry-audio').hidden=true;sound.load()};
   if(ref){
-    ref.onplay=()=>{
+    observe(ref,'play',()=>{
       pause();log('reference_play');
-      if(ref.currentTime<0.05)referenceFromStart=true;
-      if(refSound){refSound.currentTime=ref.currentTime;refSound.play().catch(()=>{find('media-error').textContent='参考音轨无法播放。';});}
-    };
-    ref.onpause=()=>{refSound?.pause();log('reference_pause');};
-    ref.onseeking=()=>{referenceFromStart=ref.currentTime<0.05;};
-    ref.onseeked=()=>{if(refSound)refSound.currentTime=ref.currentTime;};
-    ref.onratechange=()=>{if(ref.playbackRate!==1)referenceFromStart=false;ref.playbackRate=1;};
-    ref.onended=()=>{
+      if(ref.currentTime<0.05){referenceFromStart=true;find('ref-error').textContent='';}
+      if(refSound){refSound.currentTime=ref.currentTime;refSound.play().catch(error=>{if(!disposed&&!ref.paused&&error.name!=='AbortError')refFailed();});}
+    });
+    observe(ref,'pause',()=>{refSound?.pause();log('reference_pause');});
+    observe(ref,'seeking',()=>{referenceFromStart=ref.currentTime<0.05;});
+    observe(ref,'seeked',()=>{if(refSound)refSound.currentTime=ref.currentTime;});
+    observe(ref,'ratechange',()=>{if(ref.playbackRate!==1){referenceFromStart=false;ref.playbackRate=1;}});
+    observe(ref,'ended',()=>{
       refSound?.pause();
-      if(referenceFromStart&&ref.currentTime>=ref.duration-frame){log('reference_complete');notify({referenceComplete:true});}
-      else find('media-error').textContent='请从头完整观看风格参考。';
+      if(referenceFromStart&&!document.hidden&&!ref.error&&ref.currentTime>=ref.duration-frame){
+        find('ref-error').textContent='';
+        log('reference_complete');notify({referenceComplete:true});
+      }else find('ref-error').textContent='请从头完整观看风格参考。';
       referenceFromStart=false;
-    };
-    ref.onerror=()=>{
-      find('media-error').textContent='参考视频加载失败，请重新加载或报告故障。';
+    });
+    function refFailed(){
+      referenceFromStart=false;
+      pauseReference();
+      find('ref-error').textContent='参考视频暂时无法播放，请重试';
       find('retry-ref').hidden=false;
+      notify({referenceError:true});
+    }
+    observe(ref,'error',refFailed);
+    if(refSound)observe(refSound,'error',refFailed);
+    observe(ref.closest('details'),'toggle',()=>{if(!ref.closest('details').open)pauseReference();});
+    find('retry-ref').onclick=()=>{
+      find('ref-error').textContent='';
+      find('retry-ref').hidden=true;
+      referenceFromStart=false;
+      ref.load();refSound?.load();
+      notify({referenceError:false});
     };
-    find('retry-ref').onclick=()=>{find('media-error').textContent='';find('retry-ref').hidden=true;ref.load();};
   }
   stamp(0);ready();log('trial_enter');
-  return {stats,pause,snapshot(){const {events,...totals}=stats;return {time:focus<0?clock():0,contiguous:focus<0?contiguous:0,stats:totals};},dispose(){disposed=true;pause();ref?.pause();document.removeEventListener('keydown',key);document.removeEventListener('visibilitychange',hidden)}};
+  return {stats,pause,pauseReference,snapshot(){const {events,...totals}=stats;return {time:focus<0?clock():0,contiguous:focus<0?contiguous:0,stats:totals};},dispose(){disposed=true;lifetime.abort();pause();pauseReference();if(deviceCheck)tracks.forEach(track=>{track.removeAttribute('src');track.load();});}};
 }
 
 window.MotionStudyPlayer = synchronize;
