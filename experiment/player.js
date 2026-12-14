@@ -1,8 +1,114 @@
 (() => {
 'use strict';
+// Reuse the audio context across trials. Each source is owned by its current page.
+let sharedAudioContext;
+
+function bufferedAudio(element, AudioContext) {
+  const url=element.getAttribute('src');
+  element.removeAttribute('src');
+  element.load();
+  const track=new EventTarget();
+  let controller, download, decoded, source, gain;
+  let offset=0, startedAt=0, rate=1, muted=false, volume=1, revision=0, closed=false;
+
+  function load(){
+    controller?.abort();
+    controller=new AbortController();
+    decoded=null;
+    track.error=null;
+    track.readyState=0;
+    track.ended=false;
+    const request=controller;
+    download=fetch(url,{signal:request.signal}).then(response=>{
+      if(!response.ok)throw Error('音轨下载失败（HTTP '+response.status+'）');
+      return response.arrayBuffer();
+    });
+    download.catch(error=>{
+      if(closed||request!==controller)return;
+      track.error=error;
+      track.dispatchEvent(new Event('error'));
+    });
+  }
+  function position(){
+    if(!source)return offset;
+    return Math.min(track.duration,offset+(sharedAudioContext.currentTime-startedAt)*rate);
+  }
+  function stop(){
+    revision++;
+    if(!source)return;
+    offset=position();
+    source.onended=null;
+    source.stop();
+    source.disconnect();
+    source=null;
+  }
+  function updateGain(){
+    if(gain)gain.gain.value=muted?0:volume;
+  }
+  Object.defineProperties(track,{
+    duration:{get:()=>decoded?.duration??NaN},
+    currentTime:{get:position,set(value){stop();offset=value;track.ended=false;}},
+    paused:{get:()=>!source},
+    playbackRate:{get:()=>rate,set(value){rate=value;}},
+    muted:{get:()=>muted,set(value){muted=value;updateGain();}},
+    volume:{get:()=>volume,set(value){volume=value;updateGain();}}
+  });
+  Object.assign(track,{
+    readyState:0,ended:false,error:null,
+    pause:stop,
+    load(){stop();load();},
+    async play(){
+      if(source)return;
+      const attempt=++revision;
+      // This executes synchronously inside the participant's click handler.
+      if(navigator.audioSession){
+        try{navigator.audioSession.type='playback';}catch{}
+      }
+      const context=sharedAudioContext??=new AudioContext();
+      const unlocked=context.resume();
+      const bytes=download;
+      const decoding=decoded?Promise.resolve(decoded):bytes.then(data=>context.decodeAudioData(data.slice(0)));
+      const [,buffer]=await Promise.all([unlocked,decoding]);
+      if(closed||attempt!==revision)return;
+      decoded=buffer;
+      track.readyState=4;
+      track.ended=false;
+      if(offset>=buffer.duration)offset=0;
+      if(!gain){gain=context.createGain();gain.connect(context.destination);}
+      updateGain();
+      const node=context.createBufferSource();
+      node.buffer=buffer;
+      node.playbackRate.value=rate;
+      node.connect(gain);
+      node.onended=()=>{
+        if(source!==node)return;
+        source=null;
+        node.disconnect();
+        offset=buffer.duration;
+        track.ended=true;
+        track.dispatchEvent(new Event('ended'));
+      };
+      startedAt=context.currentTime;
+      source=node;
+      node.start(0,offset);
+      track.dispatchEvent(new Event('canplay'));
+    },
+    dispose(){closed=true;stop();controller.abort();gain?.disconnect();}
+  });
+  load();
+  return track;
+}
+
 function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
   const videos=[...root.querySelectorAll('.media video')];
-  const sound=root.querySelector('#sound'),ref=root.querySelector('#ref'),refSound=root.querySelector('#refSound');
+  const audioElement=root.querySelector('#sound');
+  const ref=root.querySelector('#ref'),referenceElement=root.querySelector('#refSound');
+  const appleMobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||
+    (navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  const AudioContext=window.AudioContext||window.webkitAudioContext;
+  const webAudio=appleMobile&&Boolean(AudioContext);
+  const sound=webAudio?bufferedAudio(audioElement,AudioContext):audioElement;
+  const refSound=webAudio&&referenceElement?bufferedAudio(referenceElement,AudioContext):referenceElement;
   const controls=new Map([...root.querySelectorAll('[id]')].map(node=>[node.id,node]));
   const find=id=>controls.get(id);
   const range=find('seek'),play=find(deviceCheck?'listen':'play'),speed=find('speed'),loop=find('loop');
@@ -12,8 +118,6 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
   const lifetime=new AbortController();
   const observe=(target,type,callback)=>target.addEventListener(type,callback,{signal:lifetime.signal});
   const frame=1/trial.evaluation_fps;
-  const appleMobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||
-    (navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
   const tolerance=appleMobile?Math.max(2*frame,0.1):frame;
   const correctionInterval=appleMobile?500:180;
   const trackProgress=new Map();
@@ -26,13 +130,13 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
   if(restore){Object.assign(stats,restore.playback?.stats, {watched:restore.watched===true,events:restore.events||[]});}
   const log=(type,detail={})=>{if(stats.events.length<600)stats.events.push({type,time:clock(),...detail})};
   const active=()=>focus<0?videos:[videos[focus]];
-  const clock=()=>sound.readyState>0?sound.currentTime:active()[0].currentTime;
+  const clock=()=>webAudio||sound.readyState>0?sound.currentTime:active()[0].currentTime;
   const limit=()=>Number.isFinite(sound.duration)
     ?Math.min(trial.duration_sec,sound.duration):trial.duration_sec;
   const stamp=t=>{if(!range)return;range.value=t;find('time').textContent=t.toFixed(2)+' / '+trial.duration_sec.toFixed(2)+' 秒 · 帧 '+Math.min(Math.ceil(trial.duration_sec/frame)-1,Math.round(t/frame));};
   function seek(t){
     t=Math.max(0,Math.min(trial.duration_sec-frame,t));
-    tracks.forEach(v=>{if(v.readyState>0&&Math.abs(v.currentTime-t)>0.001)v.currentTime=t});
+    tracks.forEach(v=>{if((v.readyState>0||(webAudio&&v===sound))&&Math.abs(v.currentTime-t)>0.001)v.currentTime=t});
     stamp(t);last=t;
   }
   function pause(reason='pause'){
@@ -47,10 +151,10 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
   }
   function ready(){
     if(disposed)return false;
-    const available=tracks.every(track=>track.readyState>=2&&!track.error);
+    const available=tracks.every(track=>(track.readyState>=2||(webAudio&&track===sound))&&!track.error);
     if(available&&!restored){restored=true;if(restore?.playback?.time)seek(restore.playback.time);}
     play.disabled=deviceCheck?tracks.some(track=>track.error):!available&&!playing&&!starting;
-    replay.disabled=tracks.some(track=>track.readyState<1||track.error)||(!deviceCheck&&!stats.watched);
+    replay.disabled=tracks.some(track=>(track.readyState<1&&!(webAudio&&track===sound))||track.error)||(!deviceCheck&&!stats.watched);
     if(range)range.disabled=!stats.watched;
     if(deviceCheck){
       const failed=tracks.some(track=>track.error)||devicePlayFailed;
@@ -122,7 +226,7 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
   async function start(){
     // A replay can seek an already loaded track back to metadata-only state.
     // play() will wait for decoding while preserving the click gesture.
-    if(starting||playing||disposed||tracks.some(track=>track.error||!deviceCheck&&track.readyState<1))return;
+    if(starting||playing||disposed||tracks.some(track=>track.error||!deviceCheck&&track.readyState<1&&!(webAudio&&track===sound)))return;
     pauseReference();
     if(devicePlayFailed){devicePlayFailed=false;find('media-error').textContent='';}
     if(clock()>=limit()-2*frame){seek(0);if(!stats.watched)contiguous=0;}
@@ -143,20 +247,29 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
     tracks.forEach(v=>v.playbackRate=playbackRate());
     try{
       // Invoke every play() synchronously inside the tap, audible media first.
-      const requests=[sound.play(),...active().map(v=>v.play())];
+      const audioStarted=sound.play();
+      const picturesStarted=()=>Promise.all(active().map(v=>v.play()));
+      // On iOS, start the muted pictures once audio decoding has completed.
+      const requests=[audioStarted,webAudio?audioStarted.then(()=>{
+        if(generation!==attempt||disposed)return;
+        return picturesStarted();
+      }):picturesStarted()];
       resumeTimer=setTimeout(()=>{if(starting&&generation===attempt)recover('start_timeout')},8000);
       await Promise.all(requests);
       if(disposed||generation!==attempt)return;
       clearTimeout(resumeTimer);
       const now=performance.now();
       trackProgress.clear();
+      last=clock();
       for(const track of [...active(),sound]){
         trackProgress.set(track,{time:track.currentTime,advancedAt:now,correctedAt:now,driftSince:null});
       }
+      find('retry-audio').hidden=true;
       starting=false;playing=true;play.textContent='暂停';ready();log('play',{speed:playbackRate(),focus});raf=requestAnimationFrame(tick);
      }catch(e){
       if(generation!==attempt||disposed)return;
       if(deviceCheck){stats.verified=false;devicePlayFailed=true;}
+      if(webAudio)find('retry-audio').hidden=false;
       pause();
       find('media-error').textContent=deviceCheck?'测试画面或声音未能播放，请重试。':'播放失败，请重试：'+e.message;
       log('play_error');
@@ -185,8 +298,9 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
   if(range)range.oninput=()=>{if(!stats.watched)return;const target=Number(range.value);pause();seek(target);log('seek');notify();};
   if(speed)speed.onchange=()=>{const was=playing;pause();log('speed',{value:speed.value});if(was)start()};
   if(loop)loop.onchange=()=>log('loop',{enabled:loop.checked});
-  sound.volume=Number(localStorage.getItem('trajpg-volume')??1);find('volume').value=sound.volume;
+  sound.volume=deviceCheck?1:Number(localStorage.getItem('trajpg-volume')??1);find('volume').value=sound.volume;
   sound.muted=!deviceCheck&&localStorage.getItem('trajpg-muted')==='true';
+  if(refSound){refSound.volume=sound.volume;refSound.muted=sound.muted;}
   if(!deviceCheck)find('mute').setAttribute('aria-pressed',String(sound.muted));
   if(appleMobile){
     const slider=find('volume');
@@ -248,7 +362,7 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
     if(deviceCheck)notify();
   });
   observe(sound,'waiting',()=>buffer(sound,'audio_buffering'));
-  find('retry-audio').onclick=()=>{find('media-error').textContent='';find('retry-audio').hidden=true;sound.load()};
+  find('retry-audio').onclick=()=>{find('media-error').textContent='';find('retry-audio').hidden=true;sound.load();ready()};
   if(ref){
     if(refSound){
       ref.controls=false;
@@ -258,10 +372,13 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
       referencePlay.textContent='播放风格参考';
       find('retry-ref').before(referencePlay);
       referencePlay.onclick=()=>{
-        if(!ref.paused){pauseReference();return;}
+        if(!ref.paused||!refSound.paused){pauseReference();return;}
         pause();
         refSound.currentTime=ref.currentTime;
-        Promise.all([refSound.play(),ref.play()]).catch(error=>{
+        const audioStarted=refSound.play();
+        Promise.all([audioStarted,webAudio?audioStarted.then(()=>{
+          if(!disposed&&ref.closest('details').open&&!refSound.paused)return ref.play();
+        }):ref.play()]).catch(error=>{
           if(!disposed&&error.name!=='AbortError')refFailed();
         });
       };
@@ -304,7 +421,7 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
     };
   }
   stamp(0);ready();log('trial_enter');
-  return {stats,pause,pauseReference,snapshot(){const {events,...totals}=stats;return {time:focus<0?clock():0,contiguous:focus<0?contiguous:0,stats:totals};},dispose(){disposed=true;lifetime.abort();pause();pauseReference();[...tracks,ref,refSound].filter(Boolean).forEach(track=>{track.removeAttribute('src');track.load();});}};
+  return {stats,pause,pauseReference,snapshot(){const {events,...totals}=stats;return {time:focus<0?clock():0,contiguous:focus<0?contiguous:0,stats:totals};},dispose(){disposed=true;lifetime.abort();pause();pauseReference();[...tracks,ref,refSound].filter(Boolean).forEach(track=>{if(track.dispose){track.dispose();return;}track.removeAttribute('src');track.load();});}};
 }
 
 window.MotionStudyPlayer = synchronize;
