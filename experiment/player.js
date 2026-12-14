@@ -12,6 +12,12 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
   const lifetime=new AbortController();
   const observe=(target,type,callback)=>target.addEventListener(type,callback,{signal:lifetime.signal});
   const frame=1/trial.evaluation_fps;
+  const appleMobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||
+    (navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  const tolerance=appleMobile?Math.max(2*frame,0.1):frame;
+  const correctionInterval=appleMobile?500:180;
+  const trackProgress=new Map();
+  const mediaError=find('media-error');
   const stats={watched:false,watch_seconds:0,max_drift_seconds:0,corrections:0,events:[]};
   let playing=false, starting=false, generation=0, focus=-1, contiguous=restore?.playback?.contiguous||0,last=0,raf=0,disposed=false;
   let restored=false, referenceFromStart=false, resumeTimer=0, waitingTimer=0, retries=0;
@@ -20,7 +26,9 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
   if(restore){Object.assign(stats,restore.playback?.stats, {watched:restore.watched===true,events:restore.events||[]});}
   const log=(type,detail={})=>{if(stats.events.length<600)stats.events.push({type,time:clock(),...detail})};
   const active=()=>focus<0?videos:[videos[focus]];
-  const clock=()=>active()[0].currentTime;
+  const clock=()=>sound.readyState>0?sound.currentTime:active()[0].currentTime;
+  const limit=()=>Number.isFinite(sound.duration)
+    ?Math.min(trial.duration_sec,sound.duration):trial.duration_sec;
   const stamp=t=>{if(!range)return;range.value=t;find('time').textContent=t.toFixed(2)+' / '+trial.duration_sec.toFixed(2)+' 秒 · 帧 '+Math.min(Math.ceil(trial.duration_sec/frame)-1,Math.round(t/frame));};
   function seek(t){
     t=Math.max(0,Math.min(trial.duration_sec-frame,t));
@@ -31,7 +39,7 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
     clearTimeout(resumeTimer);clearTimeout(waitingTimer);waitingTimer=0;
     const was=playing||starting;
     playing=false;starting=false;generation++;cancelAnimationFrame(raf);[...videos,sound].forEach(v=>v.pause());
-    if(videos[0].readyState)seek(clock());
+    if(reason==='ended'&&videos[0].readyState)seek(clock());
     if(deviceCheck&&(was||devicePhase==='buffering'))devicePhase=reason==='buffering'||reason==='audio_buffering'?'buffering':'paused';
     if(!deviceCheck)play.textContent='播放';
     if(was)log(reason);ready();
@@ -47,8 +55,8 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
     if(deviceCheck){
       const failed=tracks.some(track=>track.error)||devicePlayFailed;
       deviceState.textContent=failed?'播放失败':starting?'正在启动…':playing?'播放中':
-        devicePhase==='buffering'?'缓冲中…':devicePhase==='paused'?'已暂停':!available?'加载中':'可播放';
-      play.textContent=starting||playing?'暂停':devicePlayFailed?'重试播放':devicePhase==='paused'?'继续播放':'播放测试视频与声音';
+        devicePhase==='buffering'?'播放中断，等待继续':devicePhase==='paused'?'已暂停':!available?'加载中':'可播放';
+      play.textContent=starting||playing?'暂停':devicePlayFailed?'重试播放':['paused','buffering'].includes(devicePhase)?'继续播放':'播放测试视频与声音';
     }
     return available;
   }
@@ -64,28 +72,51 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
       if(!deviceCheck&&!stats.watched&&focus<0&&playbackRate()===1)contiguous+=delta;
     }
     last=t;stamp(t);
-    const followers=[...active().slice(1),sound];
-    let tolerance=frame;
-    if(deviceCheck){
-      const clocks=[t,...followers.map(track=>track.currentTime)];
-      const spread=Math.max(...clocks)-Math.min(...clocks);
-      stats.max_drift_seconds=Math.max(stats.max_drift_seconds,spread);
-      if(spread>frame)tolerance=frame/2;
-    }
-    for(const v of followers){
-      const drift=Math.abs(v.currentTime-t);
+    const now=performance.now();
+    // Audio is the master. Seeking the audible track on every small drift can break output.
+    for(const track of [...active(),sound]){
+      if(track.ended)continue;
+      const progress=trackProgress.get(track);
+      if(!progress)continue;
+      if(Math.abs(track.currentTime-progress.time)>0.005){
+        progress.time=track.currentTime;
+        progress.advancedAt=now;
+      }
+      if(now-progress.advancedAt>1500){
+        recover('media_stalled');
+        return;
+      }
+      if(track===sound)continue;
+      const drift=Math.abs(track.currentTime-t);
       stats.max_drift_seconds=Math.max(stats.max_drift_seconds,drift);
-      if(drift>tolerance){v.currentTime=t;stats.corrections++;log('sync_correction',{drift});}
+      if(track.seeking||track.readyState<2||t>=limit()-2*frame||drift<=tolerance){
+        progress.driftSince=null;
+        continue;
+      }
+      progress.driftSince??=now;
+      if(now-progress.driftSince>=correctionInterval&&now-progress.correctedAt>=correctionInterval){
+        track.currentTime=Math.max(0,Math.min(t,Number.isFinite(track.duration)?track.duration-frame:t));
+        progress.correctedAt=now;
+        progress.driftSince=null;
+        stats.corrections++;
+        log('sync_correction',{drift});
+      }
     }
-    if(active()[0].ended||t>=trial.duration_sec-0.015){finish();return}
+    if(sound.ended||t>=limit()-0.015){finish();return}
     raf=requestAnimationFrame(tick);
   }
   function finish(){
     if(!playing)return;
-    if(!deviceCheck&&focus<0&&playbackRate()===1&&contiguous>=trial.duration_sec-5*frame&&!stats.watched){
+    const tail=clock()-last;
+    if(tail>0&&tail<0.5){
+      stats.watch_seconds+=tail;
+      if(!deviceCheck&&!stats.watched&&focus<0&&playbackRate()===1)contiguous+=tail;
+    }
+    if(!deviceCheck&&focus<0&&playbackRate()===1&&contiguous>=limit()-5*frame && active().every(v=>v.ended||v.currentTime>=limit()-tolerance-2*frame)&&!stats.watched){
       stats.watched=true;log('complete_1x');
     }
     pause('ended');
+    if(!deviceCheck&&!stats.watched)mediaError.textContent='本次播放未完整同步，请从头播放一次。';
     if(loop?.checked){seek(0);start()}
   }
   async function start(){
@@ -94,16 +125,34 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
     if(starting||playing||disposed||tracks.some(track=>track.error||!deviceCheck&&track.readyState<1))return;
     pauseReference();
     if(devicePlayFailed){devicePlayFailed=false;find('media-error').textContent='';}
-    if(clock()>=trial.duration_sec-2*frame)seek(0);
+    if(clock()>=limit()-2*frame){seek(0);if(!stats.watched)contiguous=0;}
     if(!stats.watched&&focus<0&&clock()<=frame)contiguous=0;
-    seek(clock());last=clock();starting=true;
+    const startAt=clock();
+    // Keep the audio position on resume. Realign only the pictures before starting.
+    for(const v of active()){
+      v.muted=true;
+      v.defaultMuted=true;
+      v.playsInline=true;
+      if(v.readyState>0&&Math.abs(v.currentTime-startAt)>tolerance)v.currentTime=startAt;
+    }
+    last=startAt;starting=true;
+    mediaError.textContent='';
     if(deviceCheck){devicePlayOrigin=tracks.map(track=>track.currentTime);ready();}
     else {play.disabled=false;play.textContent='暂停';}
     const attempt=++generation;
     tracks.forEach(v=>v.playbackRate=playbackRate());
     try{
-      await Promise.all([...active(),sound].map(v=>v.play()));
+      // Invoke every play() synchronously inside the tap, audible media first.
+      const requests=[sound.play(),...active().map(v=>v.play())];
+      resumeTimer=setTimeout(()=>{if(starting&&generation===attempt)recover('start_timeout')},8000);
+      await Promise.all(requests);
       if(disposed||generation!==attempt)return;
+      clearTimeout(resumeTimer);
+      const now=performance.now();
+      trackProgress.clear();
+      for(const track of [...active(),sound]){
+        trackProgress.set(track,{time:track.currentTime,advancedAt:now,correctedAt:now,driftSince:null});
+      }
       starting=false;playing=true;play.textContent='暂停';ready();log('play',{speed:playbackRate(),focus});raf=requestAnimationFrame(tick);
      }catch(e){
       if(generation!==attempt||disposed)return;
@@ -114,19 +163,22 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
     }
   }
   const toggle=()=>{retries=0;if(playing||starting)pause();else start();};
+  function recover(reason){
+    log(reason);
+    pause('buffering');
+    mediaError.textContent='播放中断。请点击播放继续；如果反复中断，请点击重播。';
+    // Safari may reject audible playback restarted outside a fresh user gesture.
+    if(appleMobile||++retries>2)return;
+    resumeTimer=setTimeout(()=>{
+      if(!disposed&&!document.hidden&&ready())start();
+    },350);
+  }
   function buffer(track,reason){
     if(!playing||waitingTimer||track.seeking)return;
     waitingTimer=setTimeout(()=>{
       waitingTimer=0;
-      if(!playing||track.readyState>=3)return;
-      pause(reason);
-      function resume(){
-        if(disposed||document.hidden||retries>=12)return;
-        if(ready()&&[...active(),sound].every(v=>v.readyState>=3)){retries++;start();}
-        else resumeTimer=setTimeout(resume,120);
-      }
-      resumeTimer=setTimeout(resume,120);
-    },180);
+      if(playing&&!track.ended&&!track.seeking&&track.readyState<3&&clock()<limit()-2*frame)recover(reason);
+    },900);
   }
   play.onclick=toggle;
   replay.onclick=()=>{pause();seek(0);contiguous=0;log('replay');start()};
@@ -136,6 +188,13 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
   sound.volume=Number(localStorage.getItem('trajpg-volume')??1);find('volume').value=sound.volume;
   sound.muted=!deviceCheck&&localStorage.getItem('trajpg-muted')==='true';
   if(!deviceCheck)find('mute').setAttribute('aria-pressed',String(sound.muted));
+  if(appleMobile){
+    const slider=find('volume');
+    slider.disabled=true;
+    const hint=document.createElement('small');
+    hint.textContent='请使用 iPhone 或 iPad 的实体音量键调节媒体音量。';
+    slider.closest('label').replaceWith(hint);
+  }
   find('volume').oninput=e=>{sound.volume=Number(e.target.value);localStorage.setItem('trajpg-volume',sound.volume);if(refSound)refSound.volume=sound.volume};
   if(!deviceCheck)find('mute').onclick=e=>{sound.muted=!sound.muted;localStorage.setItem('trajpg-muted',sound.muted);if(refSound)refSound.muted=sound.muted;e.target.setAttribute('aria-pressed',String(sound.muted));};
   function step(n){if(!stats.watched)return;pause();seek((Math.round(clock()/frame)+n)*frame);log('frame',{step:n})}
@@ -178,10 +237,11 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
       pause();status.textContent='加载失败';retry.hidden=false;log('media_error',{slot:i});
       if(deviceCheck)notify();
     });
-    observe(v,'ended',()=>{if(v===active()[0])finish()});
+
     retry.onclick=()=>{status.textContent='加载中';if(deviceCheck)find('media-error').textContent='';v.load();ready();};
   });
   observe(sound,'canplay',ready);
+  observe(sound,'ended',finish);
   observe(sound,'error',()=>{
     if(deviceCheck)stats.verified=false;
     pause();find('media-error').textContent='共享音轨加载失败，请重试。';find('retry-audio').hidden=false;log('audio_error');
@@ -190,10 +250,28 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
   observe(sound,'waiting',()=>buffer(sound,'audio_buffering'));
   find('retry-audio').onclick=()=>{find('media-error').textContent='';find('retry-audio').hidden=true;sound.load()};
   if(ref){
+    if(refSound){
+      ref.controls=false;
+      const referencePlay=document.createElement('button');
+      referencePlay.type='button';
+      referencePlay.className='secondary';
+      referencePlay.textContent='播放风格参考';
+      find('retry-ref').before(referencePlay);
+      referencePlay.onclick=()=>{
+        if(!ref.paused){pauseReference();return;}
+        pause();
+        refSound.currentTime=ref.currentTime;
+        Promise.all([refSound.play(),ref.play()]).catch(error=>{
+          if(!disposed&&error.name!=='AbortError')refFailed();
+        });
+      };
+      observe(ref,'playing',()=>{referencePlay.textContent='暂停风格参考';});
+      observe(ref,'pause',()=>{referencePlay.textContent='播放风格参考';});
+    }
     observe(ref,'play',()=>{
       pause();log('reference_play');
       if(ref.currentTime<0.05){referenceFromStart=true;find('ref-error').textContent='';}
-      if(refSound){refSound.currentTime=ref.currentTime;refSound.play().catch(error=>{if(!disposed&&!ref.paused&&error.name!=='AbortError')refFailed();});}
+
     });
     observe(ref,'pause',()=>{refSound?.pause();log('reference_pause');});
     observe(ref,'seeking',()=>{referenceFromStart=ref.currentTime<0.05;});
@@ -226,8 +304,9 @@ function synchronize(root,trial,notify,restore,{deviceCheck=false}={}) {
     };
   }
   stamp(0);ready();log('trial_enter');
-  return {stats,pause,pauseReference,snapshot(){const {events,...totals}=stats;return {time:focus<0?clock():0,contiguous:focus<0?contiguous:0,stats:totals};},dispose(){disposed=true;lifetime.abort();pause();pauseReference();if(deviceCheck)tracks.forEach(track=>{track.removeAttribute('src');track.load();});}};
+  return {stats,pause,pauseReference,snapshot(){const {events,...totals}=stats;return {time:focus<0?clock():0,contiguous:focus<0?contiguous:0,stats:totals};},dispose(){disposed=true;lifetime.abort();pause();pauseReference();[...tracks,ref,refSound].filter(Boolean).forEach(track=>{track.removeAttribute('src');track.load();});}};
 }
 
 window.MotionStudyPlayer = synchronize;
 })();
+
