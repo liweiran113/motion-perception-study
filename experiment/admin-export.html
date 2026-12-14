@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>研究者数据导出</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .export-page{max-width:760px;margin:24px auto;padding:0 16px}
+  .export-page .card{margin-top:16px}
+  .export-page input[type=password]{min-height:44px;border:1px solid #a6b8c5;border-radius:6px;padding:8px 12px;font:inherit;width:100%}
+  .export-page .row{margin-top:10px}
+  .export-page .status{margin-top:10px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header><span>研究者数据导出</span></header>
+<main class="export-page">
+  <h1>研究者数据导出</h1>
+  <p class="status">输入导出码后获取当前数据。公开页面不包含导出码，也不会显示参与者身份信息。</p>
+  <section class="card">
+    <label class="field">导出码
+      <input type="password" id="token" autocomplete="off" placeholder="输入导出码">
+    </label>
+    <div class="row">
+      <button id="load">获取数据</button>
+      <span class="status" id="status" role="status"></span>
+    </div>
+    <p class="error" id="error" role="alert"></p>
+    <div class="row">
+      <button class="secondary" id="dl-ratings" disabled>下载 ratings.csv</button>
+      <button class="secondary" id="dl-sessions" disabled>下载 participant_sessions.csv</button>
+      <button class="secondary" id="dl-events" disabled>下载 events.csv</button>
+      <button class="secondary" id="dl-issues" disabled>下载 issues.csv</button>
+    </div>
+  </section>
+  <p class="status" id="note"></p>
+</main>
+<script src="runtime-config.js"></script>
+<script>
+(() => {
+  const cfg = window.MotionStudyRuntime || {};
+  const $ = id => document.getElementById(id);
+  const datasets = [
+    ['ratings', 'ratings', 'ratings.csv'],
+    ['sessions', 'participant_sessions', 'participant_sessions.csv'],
+    ['events', 'events', 'events.csv'],
+    ['issues', 'issues', 'issues.csv']
+  ];
+  const cache = {};
+  const base = String(cfg.supabaseUrl || '').replace(/\/$/, '');
+
+  async function rpc(dataset, token) {
+    const r = await fetch(base + '/rest/v1/rpc/external_subjective_admin_export', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'apikey': cfg.supabaseAnonKey,
+        'Authorization': 'Bearer ' + cfg.supabaseAnonKey
+      },
+      body: JSON.stringify({ p_token: token, p_dataset: dataset })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw Error(data.message || data.error || ('请求失败 ' + r.status));
+    return data;
+  }
+
+  function toCsv(rows) {
+    if (!rows || !rows.length) return '';
+    const keys = Object.keys(rows[0]);
+    const q = v => '"' + String(v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : v)).replaceAll('"', '""') + '"';
+    return '\uFEFF' + keys.join(',') + '\r\n' + rows.map(r => keys.map(k => q(r[k])).join(',')).join('\r\n') + '\r\n';
+  }
+
+  function download(name, text) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  }
+
+  $('load').onclick = async () => {
+    const token = $('token').value.trim();
+    if (!token) { $('error').textContent = '请输入导出码。'; return; }
+    if (!base || !cfg.supabaseAnonKey) { $('error').textContent = '页面缺少 Supabase 配置。'; return; }
+    $('error').textContent = '';
+    $('status').textContent = '正在获取…';
+    $('note').textContent = '';
+    try {
+      const results = await Promise.all(datasets.map(([ds]) => rpc(ds, token)));
+      datasets.forEach(([ds, , ], i) => {
+        cache[ds] = results[i].rows || [];
+        const btn = $('dl-' + (ds === 'sessions' ? 'sessions' : ds));
+        if (btn) btn.disabled = false;
+      });
+      $('status').textContent = datasets.map(([ds], i) => ds + ': ' + (results[i].count || 0) + ' 行').join('　');
+      $('note').textContent = '导出时间：' + (results[0] && results[0].exported_at ? results[0].exported_at : '');
+    } catch (e) {
+      $('status').textContent = '';
+      $('error').textContent = e.message;
+    }
+  };
+
+  datasets.forEach(([ds, , filename]) => {
+    const btn = $('dl-' + (ds === 'sessions' ? 'sessions' : ds));
+    if (!btn) return;
+    btn.onclick = () => {
+      if (!cache[ds]) return;
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+      download(filename.replace('.csv', '_' + stamp + '.csv'), toCsv(cache[ds]));
+    };
+  });
+})();
+</script>
+</body>
+</html>
