@@ -1,8 +1,8 @@
 {
   "protocol_version": "subjective_website_20261211_v2",
   "manifest_version": "bvh3d_media_v3_20261211",
-  "status": "MEDIA_COMPLETE_INTERNAL_PILOT_REQUIRED",
-  "collection_enabled": false,
+  "status": "MEDIA_COMPLETE_FINAL",
+  "collection_enabled": true,
   "duration_sec": 9.8,
   "evaluation_fps": 20,
   "audio": [
